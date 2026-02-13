@@ -1,0 +1,59 @@
+/* Markdown Styles for Lucid Notepad */
+
+/* Placeholder for contenteditable */
+.notepad:empty::before {
+  content: attr(data-placeholder);
+  color: var(--med);
+  pointer-events: none;
+}
+
+/* Markdown Headings */
+.notepad h1,
+.notepad h2,
+.notepad h3,
+.notepad h4,
+.notepad h5,
+.notepad h6 {
+  font-family: var(--fontStack);
+  font-weight: 700;
+  margin: 0;
+  line-height: 1.75;
+}
+
+.notepad h1 {
+  font-size: 2em;
+}
+
+.notepad h2 {
+  font-size: 1.5em;
+}
+
+.notepad h3 {
+  font-size: 1.25em;
+}
+
+.notepad h4 {
+  font-size: 1.1em;
+}
+
+.notepad h5 {
+  font-size: 1em;
+}
+
+.notepad h6 {
+  font-size: 0.9em;
+  color: var(--med);
+}
+
+/* Markdown Links */
+.notepad a {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--med);
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+.notepad a:hover {
+  text-decoration-color: var(--foreground);
+}

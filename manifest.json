@@ -2,6 +2,7 @@
   "name": "Lucid",
   "version": "1.2",
   "manifest_version": 3,
+  "default_locale": "en",
   "description": "Replace your new tab page with a simple notepad.",
   "homepage_url": "https://github.com/daneden/chrome-lucid",
   "icons": {
