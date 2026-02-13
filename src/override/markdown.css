@@ -57,3 +57,65 @@
 .notepad a:hover {
   text-decoration-color: var(--foreground);
 }
+
+/* Bold */
+.notepad strong,
+.notepad b {
+  font-weight: 700;
+}
+
+/* Italic */
+.notepad em,
+.notepad i {
+  font-style: italic;
+}
+
+/* Strikethrough */
+.notepad s,
+.notepad del,
+.notepad strike {
+  text-decoration: line-through;
+  text-decoration-color: var(--med);
+}
+
+/* Inline Code */
+.notepad code {
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", "Segoe UI Mono", Consolas, monospace;
+  font-size: 0.9em;
+  background-color: var(--med);
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+}
+
+/* Blockquotes */
+.notepad blockquote {
+  margin: 0;
+  padding-left: 1em;
+  border-left: 3px solid var(--med);
+  color: var(--med);
+  font-style: italic;
+}
+
+/* List Items */
+.notepad li {
+  margin: 0;
+  padding-left: 0.5em;
+  list-style-position: inside;
+}
+
+.notepad li[data-ordered="true"] {
+  list-style-type: decimal;
+}
+
+.notepad li:not([data-ordered]) {
+  list-style-type: disc;
+}
+
+/* Images */
+.notepad img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  margin: 0.25em 0;
+  vertical-align: middle;
+}
