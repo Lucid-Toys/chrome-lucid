@@ -100,15 +100,43 @@
 .notepad li {
   margin: 0;
   padding-left: 0.5em;
+  display: list-item;
+}
+
+/* Ordered list items - use the stored number */
+.notepad li[data-ordered="true"] {
+  list-style-type: none;
+}
+
+.notepad li[data-ordered="true"]::before {
+  content: attr(data-number) ". ";
+}
+
+/* Unordered list items */
+.notepad li:not([data-ordered]) {
+  list-style-type: disc;
   list-style-position: inside;
 }
 
-.notepad li[data-ordered="true"] {
-  list-style-type: decimal;
+/* Nested list indentation levels */
+.notepad li[data-indent="1"] {
+  margin-left: 1.5em;
 }
 
-.notepad li:not([data-ordered]) {
-  list-style-type: disc;
+.notepad li[data-indent="2"] {
+  margin-left: 3em;
+}
+
+.notepad li[data-indent="3"] {
+  margin-left: 4.5em;
+}
+
+.notepad li[data-indent="4"] {
+  margin-left: 6em;
+}
+
+.notepad li[data-indent="5"] {
+  margin-left: 7.5em;
 }
 
 /* Images */

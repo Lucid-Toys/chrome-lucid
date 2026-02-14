@@ -1,27 +1,35 @@
-// Markdown support for Lucid Notepad
-// Handles inline markdown conversion for various content types
+/**
+ * Markdown support for Lucid Notepad
+ *
+ * Handles live markdown conversion in a contenteditable element.
+ * Converts raw markdown to styled HTML on trigger (Enter, Space, Arrow keys, blur).
+ * Reverts formatted elements back to markdown for editing when cursor pauses on them.
+ */
 
 // Track edit mode state
 let isInEditMode = false
 let justConvertedTimestamp = 0
+let currentEditingType = null
 
-// Escape HTML for use in attributes
-function escapeHtml(text) {
-  const div = document.createElement('div')
-  div.textContent = text
-  return div.innerHTML.replace(/"/g, '&quot;')
-}
+// Conversion triggers by content type
+const enterConvertTypes = ['heading', 'blockquote']
+const doubleEnterConvertTypes = ['unorderedList', 'orderedList']
+const spaceConvertTypes = ['bold', 'italic', 'boldItalic', 'link', 'strikethrough', 'image', 'inlineCode']
 
-// All patterns for detection and conversion (order matters!)
+/**
+ * Markdown pattern definitions for detection and conversion.
+ * Order matters — more specific patterns (boldItalic, image) must come before
+ * less specific ones (bold/italic, link). The link regex uses a negative
+ * lookbehind for '!' so it won't match inside image syntax.
+ */
 const markdownPatterns = [
-  // Block-level patterns (must be at start of line/text)
+  // Block-level patterns
   {
     name: 'heading',
     detect: /^#{1,6}\s+.+$/,
     match: /^(#{1,6})\s+(.+)$/,
     convert: (match) => {
-      const level = match[1].length
-      const heading = document.createElement('h' + level)
+      const heading = document.createElement('h' + match[1].length)
       heading.textContent = match[2]
       return heading
     },
@@ -45,36 +53,50 @@ const markdownPatterns = [
     isElement: (el) => el.tagName === 'BLOCKQUOTE',
     prefixLength: () => 2
   },
-  // BUGGY: UnOrdered lists need revisions still buggy when adding new bullets
   {
     name: 'unorderedList',
-    detect: /^[\*\-]\s+.+$/,
-    match: /^([\*\-])\s+(.+)$/,
+    detect: /^([\s\u00A0]*)[\*\-]\s+.+$/,
+    match: /^([\s\u00A0]*)([\*\-])\s+(.+)$/,
     convert: (match) => {
       const li = document.createElement('li')
-      li.textContent = match[2]
-      li.dataset.marker = match[1]
+      li.textContent = match[3]
+      li.dataset.marker = match[2]
+      const indent = Math.floor(match[1].length / 2)
+      if (indent > 0) li.dataset.indent = indent
       return li
     },
-    toMarkdown: (el) => (el.dataset.marker || '*') + ' ' + el.textContent,
+    toMarkdown: (el) => {
+      const indent = parseInt(el.dataset.indent || '0')
+      return '  '.repeat(indent) + (el.dataset.marker || '*') + ' ' + el.textContent
+    },
     isElement: (el) => el.tagName === 'LI' && !el.dataset.ordered,
-    prefixLength: () => 2
+    prefixLength: (md) => {
+      const match = md.match(/^([\s\u00A0]*)([\*\-])\s/)
+      return match ? match[0].length : 2
+    }
   },
-  // BUGGY: Ordered lists need revisions still buggy when adding new bullets
   {
     name: 'orderedList',
-    detect: /^\d+\.\s+.+$/,
-    match: /^(\d+)\.\s+(.+)$/,
+    detect: /^([\s\u00A0]*)\d+\.\s+.+$/,
+    match: /^([\s\u00A0]*)(\d+)\.\s+(.+)$/,
     convert: (match) => {
       const li = document.createElement('li')
-      li.textContent = match[2]
+      li.textContent = match[3]
       li.dataset.ordered = 'true'
-      li.dataset.number = match[1]
+      li.dataset.number = match[2]
+      const indent = Math.floor(match[1].length / 2)
+      if (indent > 0) li.dataset.indent = indent
       return li
     },
-    toMarkdown: (el) => (el.dataset.number || '1') + '. ' + el.textContent,
+    toMarkdown: (el) => {
+      const indent = parseInt(el.dataset.indent || '0')
+      return '  '.repeat(indent) + (el.dataset.number || '1') + '. ' + el.textContent
+    },
     isElement: (el) => el.tagName === 'LI' && el.dataset.ordered === 'true',
-    prefixLength: (md) => md.match(/^\d+\.\s/)?.[0].length || 3
+    prefixLength: (md) => {
+      const match = md.match(/^([\s\u00A0]*)\d+\.\s/)
+      return match ? match[0].length : 3
+    }
   },
   // Inline patterns
   {
@@ -94,8 +116,8 @@ const markdownPatterns = [
   },
   {
     name: 'link',
-    detect: /\[[^\]]+\]\([^)]+\)/,
-    match: /\[([^\]]+)\]\(([^)]+)\)/,
+    detect: /(?<!!)\[[^\]]+\]\([^)]+\)/,
+    match: /(?<!!)\[([^\]]+)\]\(([^)]+)\)/,
     convert: (match) => {
       const link = document.createElement('a')
       link.href = match[2]
@@ -110,8 +132,8 @@ const markdownPatterns = [
   },
   {
     name: 'boldItalic',
-    detect: /\*\*\*[^*]+\*\*\*/,
-    match: /\*\*\*([^*]+)\*\*\*/,
+    detect: /\*\*\*([^*]+|\*(?!\*\*))+\*\*\*/,
+    match: /\*\*\*((?:[^*]+|\*(?!\*\*))+)\*\*\*/,
     convert: (match) => {
       const strong = document.createElement('strong')
       const em = document.createElement('em')
@@ -120,11 +142,8 @@ const markdownPatterns = [
       return strong
     },
     toMarkdown: (el) => {
-      // Check if it's strong > em or em > strong
-      if (el.tagName === 'STRONG' && el.firstChild?.tagName === 'EM') {
-        return `***${el.textContent}***`
-      }
-      if (el.tagName === 'EM' && el.firstChild?.tagName === 'STRONG') {
+      if ((el.tagName === 'STRONG' && el.firstChild?.tagName === 'EM') ||
+          (el.tagName === 'EM' && el.firstChild?.tagName === 'STRONG')) {
         return `***${el.textContent}***`
       }
       return null
@@ -137,17 +156,31 @@ const markdownPatterns = [
   },
   {
     name: 'bold',
-    detect: /\*\*[^*]+\*\*/,
-    match: /\*\*([^*]+)\*\*/,
+    detect: /(?<!\*)\*\*(?!\*)[^*]+\*\*(?!\*)/,
+    match: /(?<!\*)\*\*(?!\*)([^*]+)\*\*(?!\*)/,
     convert: (match) => {
       const strong = document.createElement('strong')
       strong.textContent = match[1]
       return strong
     },
     toMarkdown: (el) => `**${el.textContent}**`,
-    isElement: (el) => (el.tagName === 'STRONG' || el.tagName === 'B') && 
+    isElement: (el) => (el.tagName === 'STRONG' || el.tagName === 'B') &&
                        !(el.firstChild?.tagName === 'EM'),
     prefixLength: () => 2
+  },
+  {
+    name: 'italic',
+    detect: /(?<!\*)\*(?!\*)[^*]+\*(?!\*)/,
+    match: /(?<!\*)\*(?!\*)([^*]+)\*(?!\*)/,
+    convert: (match) => {
+      const em = document.createElement('em')
+      em.textContent = match[1]
+      return em
+    },
+    toMarkdown: (el) => `*${el.textContent}*`,
+    isElement: (el) => (el.tagName === 'EM' || el.tagName === 'I') &&
+                       !(el.firstChild?.tagName === 'STRONG'),
+    prefixLength: () => 1
   },
   {
     name: 'strikethrough',
@@ -174,307 +207,211 @@ const markdownPatterns = [
     toMarkdown: (el) => '`' + el.textContent + '`',
     isElement: (el) => el.tagName === 'CODE',
     prefixLength: () => 1
-  },
-  {
-    name: 'italic',
-    detect: /\*[^*]+\*/,
-    match: /\*([^*]+)\*/,
-    convert: (match) => {
-      const em = document.createElement('em')
-      em.textContent = match[1]
-      return em
-    },
-    toMarkdown: (el) => `*${el.textContent}*`,
-    isElement: (el) => (el.tagName === 'EM' || el.tagName === 'I') &&
-                       !(el.firstChild?.tagName === 'STRONG'),
-    prefixLength: () => 1
-  },
+  }
 ]
 
-// Block-level pattern names
 const blockPatterns = ['heading', 'blockquote', 'unorderedList', 'orderedList']
 
-// Check if text contains any markdown pattern
-function hasMarkdownPattern(text) {
-  for (const pattern of markdownPatterns) {
-    if (pattern.detect.test(text)) return true
-  }
-  return false
-}
+// --- Pattern utilities ---
 
-// Find which pattern matches the text and where cursor is relative to it
-function findMarkdownMatch(text) {
-  for (const pattern of markdownPatterns) {
-    const match = text.match(pattern.match)
-    if (match) {
-      return { pattern, match }
-    }
-  }
-  return null
-}
-
-// Reconstruct markdown from a formatted element
 function getMarkdownFromElement(element) {
   if (!element) return null
-  
   for (const pattern of markdownPatterns) {
-    if (pattern.isElement(element)) {
-      return pattern.toMarkdown(element)
-    }
+    if (pattern.isElement(element)) return pattern.toMarkdown(element)
   }
   return null
 }
 
-// Convert a formatted element back to its markdown string
 function revertToMarkdown(element) {
   const markdown = getMarkdownFromElement(element)
   if (!markdown) return false
-  
   const textNode = document.createTextNode(markdown)
   element.parentNode.replaceChild(textNode, element)
-  
   return textNode
 }
 
-// Check if an element is a formatted markdown element
 function isFormattedElement(element) {
   if (!element || element.nodeType !== Node.ELEMENT_NODE) return false
-  
-  for (const pattern of markdownPatterns) {
-    if (pattern.isElement(element)) return true
-  }
-  return false
+  return markdownPatterns.some(p => p.isElement(element))
 }
 
-// Find the formatted element at or near the cursor position
-function getFormattedElementAtCursor(notepad) {
-  const selection = window.getSelection()
-  if (!selection.rangeCount) return null
-  
-  const range = selection.getRangeAt(0)
-  let node = range.startContainer
-  const offset = range.startOffset
-  
-  if (node.nodeType === Node.TEXT_NODE) {
-    const parent = node.parentElement
-    if (parent && parent !== notepad && isFormattedElement(parent)) {
-      return parent
-    }
-    // Check grandparent for nested elements like strong > em
-    const grandparent = parent?.parentElement
-    if (grandparent && grandparent !== notepad && isFormattedElement(grandparent)) {
-      return grandparent
-    }
-    node = parent
-  }
-  
-  while (node && node !== notepad && node !== document.body) {
-    if (isFormattedElement(node)) {
-      return node
-    }
-    node = node.parentElement
-  }
-  
-  if (range.startContainer.nodeType === Node.TEXT_NODE) {
-    const textNode = range.startContainer
-    const prevSibling = textNode.previousSibling
-    
-    if (offset === 0 && isFormattedElement(prevSibling)) {
-      return prevSibling
-    }
-  }
-  
-  if (range.startContainer === notepad) {
-    const childBeforeOffset = notepad.childNodes[offset - 1]
-    
-    if (isFormattedElement(childBeforeOffset)) {
-      return childBeforeOffset
-    }
-  }
-  
-  return null
-}
-
-// Get pattern's prefix length for cursor positioning
 function getPatternPrefixLength(markdown) {
   for (const pattern of markdownPatterns) {
-    if (pattern.detect.test(markdown)) {
-      return pattern.prefixLength(markdown)
-    }
+    if (pattern.detect.test(markdown)) return pattern.prefixLength(markdown)
   }
   return 0
 }
 
-// Enter edit mode - revert element to markdown
+/**
+ * Finds cursor position relative to markdown syntax in a text string.
+ * Pattern array order handles priority (boldItalic before bold, image before link).
+ */
+function getMarkdownPositionInText(text, offset) {
+  for (const pattern of markdownPatterns) {
+    const regex = new RegExp(pattern.match.source, 'g')
+    let match
+    while ((match = regex.exec(text)) !== null) {
+      const start = match.index
+      const end = start + match[0].length
+      if (offset > start && offset < end) return { position: 'inside', type: pattern.name }
+      if (offset === start) return { position: 'before', type: pattern.name }
+      if (offset === end) return { position: 'after', type: pattern.name }
+    }
+  }
+  return { position: 'none', type: null }
+}
+
+// --- Cursor & DOM utilities ---
+
+function getFormattedElementAtCursor(notepad) {
+  const selection = window.getSelection()
+  if (!selection.rangeCount) return null
+
+  const range = selection.getRangeAt(0)
+  let node = range.startContainer
+  const offset = range.startOffset
+
+  if (node.nodeType === Node.TEXT_NODE) {
+    const parent = node.parentElement
+    if (parent && parent !== notepad && isFormattedElement(parent)) return parent
+    const grandparent = parent?.parentElement
+    if (grandparent && grandparent !== notepad && isFormattedElement(grandparent)) return grandparent
+    node = parent
+  }
+
+  while (node && node !== notepad && node !== document.body) {
+    if (isFormattedElement(node)) return node
+    node = node.parentElement
+  }
+
+  if (range.startContainer.nodeType === Node.TEXT_NODE) {
+    const prevSibling = range.startContainer.previousSibling
+    if (offset === 0 && isFormattedElement(prevSibling)) return prevSibling
+  }
+
+  if (range.startContainer === notepad) {
+    const childBeforeOffset = notepad.childNodes[offset - 1]
+    if (isFormattedElement(childBeforeOffset)) return childBeforeOffset
+  }
+
+  return null
+}
+
+function getCursorMarkdownPositionAndType(notepad) {
+  const selection = window.getSelection()
+  if (!selection.rangeCount) return { position: 'none', type: null }
+  const range = selection.getRangeAt(0)
+  const node = range.startContainer
+  if (node.nodeType !== Node.TEXT_NODE) return { position: 'none', type: null }
+  return getMarkdownPositionInText(node.textContent, range.startOffset)
+}
+
+/**
+ * Checks if cursor is at the end of a formatted element.
+ * Returns the formatted element if so, or null.
+ */
+function isAtEndOfFormattedElement(node, offset, notepad) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const parent = node.parentElement
+    if (parent && parent !== notepad && isFormattedElement(parent) &&
+        offset === node.textContent.length && node === parent.lastChild) {
+      return parent
+    }
+  }
+  if (node.nodeType === Node.ELEMENT_NODE && isFormattedElement(node) &&
+      offset === node.childNodes.length) {
+    return node
+  }
+  return null
+}
+
+/**
+ * Moves cursor outside a formatted element, optionally inserting a space.
+ */
+function escapeFormattedElement(element, selection, insertSpace) {
+  let nextSibling = element.nextSibling
+  if (!nextSibling || nextSibling.nodeType !== Node.TEXT_NODE) {
+    nextSibling = document.createTextNode(insertSpace ? ' ' : '')
+    element.parentNode.insertBefore(nextSibling, element.nextSibling)
+  } else if (insertSpace) {
+    nextSibling.textContent = ' ' + nextSibling.textContent
+  }
+
+  const range = document.createRange()
+  range.setStart(nextSibling, insertSpace ? 1 : 0)
+  range.collapse(true)
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+// --- Edit mode ---
+
 function enterEditMode(element, notepad, saveCallback) {
-  if (!element) return
-  if (isInEditMode) return
-  
+  if (!element || isInEditMode) return
+
   const selection = window.getSelection()
   let cursorOffset = 0
   if (selection.rangeCount) {
     const range = selection.getRangeAt(0)
     if (element.contains(range.startContainer) || element === range.startContainer) {
       cursorOffset = range.startOffset
-      if (range.startContainer !== element && range.startContainer.nodeType === Node.TEXT_NODE) {
-        cursorOffset = range.startOffset
-      }
     }
   }
-  
+
   const textNode = revertToMarkdown(element)
-  if (textNode) {
-    isInEditMode = true
-    
-    const markdown = textNode.textContent
-    const prefixLength = getPatternPrefixLength(markdown)
-    let newOffset = prefixLength + cursorOffset
-    
-    newOffset = Math.max(0, Math.min(newOffset, textNode.textContent.length))
-    
-    const range = document.createRange()
-    range.setStart(textNode, newOffset)
-    range.collapse(true)
-    selection.removeAllRanges()
-    selection.addRange(range)
-    saveCallback()
-  }
+  if (!textNode) return
+
+  isInEditMode = true
+  const prefixLength = getPatternPrefixLength(textNode.textContent)
+  const newOffset = Math.max(0, Math.min(prefixLength + cursorOffset, textNode.textContent.length))
+
+  const range = document.createRange()
+  range.setStart(textNode, newOffset)
+  range.collapse(true)
+  selection.removeAllRanges()
+  selection.addRange(range)
+  saveCallback()
 }
 
-// Check cursor position relative to markdown syntax
-function getCursorMarkdownPosition(notepad) {
-  const selection = window.getSelection()
-  if (!selection.rangeCount) return 'none'
-  
-  const range = selection.getRangeAt(0)
-  const node = range.startContainer
-  
-  if (node.nodeType !== Node.TEXT_NODE) return 'none'
-  
-  const text = node.textContent
-  const offset = range.startOffset
-  
-  // PRIORITY 1: Check for boldItalic (***) FIRST
-  const boldItalicRegex = /\*\*\*[^*]+\*\*\*/g
-  let boldItalicMatch
-  while ((boldItalicMatch = boldItalicRegex.exec(text)) !== null) {
-    const start = boldItalicMatch.index
-    const end = boldItalicMatch.index + boldItalicMatch[0].length
-    
-    if (offset > start && offset < end) {
-      return 'inside'
-    }
-    if (offset === start) {
-      return 'before'
-    }
-    if (offset === end) {
-      return 'after'
-    }
-  }
-  
-  // PRIORITY 2: Check for image (![]) before link
-  const imageRegex = /!\[[^\]]*\]\([^)]+\)/g
-  let imageMatch
-  while ((imageMatch = imageRegex.exec(text)) !== null) {
-    const start = imageMatch.index
-    const end = imageMatch.index + imageMatch[0].length
-    
-    if (offset > start && offset < end) {
-      return 'inside'
-    }
-    if (offset === start) {
-      return 'before'
-    }
-    if (offset === end) {
-      return 'after'
-    }
-  }
-  
-  // Check other patterns
-  for (const pattern of markdownPatterns) {
-    // Skip patterns we already checked explicitly
-    if (pattern.name === 'boldItalic' || pattern.name === 'image') {
-      continue
-    }
-    
-    const regex = new RegExp(pattern.match.source, 'g')
-    let match
-    while ((match = regex.exec(text)) !== null) {
-      const start = match.index
-      const end = match.index + match[0].length
-      
-      // Skip link matches that are actually images (preceded by !)
-      if (pattern.name === 'link') {
-        const charBefore = start > 0 ? text[start - 1] : ''
-        if (charBefore === '!') {
-          continue
-        }
-      }
-      
-      // Skip bold/italic matches that are actually boldItalic
-      if (pattern.name === 'bold' || pattern.name === 'italic') {
-        const charBefore = start > 0 ? text[start - 1] : ''
-        const charAfter = end < text.length ? text[end] : ''
-        if (charBefore === '*' || charAfter === '*') {
-          continue
-        }
-      }
-      
-      if (offset > start && offset < end) {
-        return 'inside'
-      }
-      if (offset === start) {
-        return 'before'
-      }
-      if (offset === end) {
-        return 'after'
-      }
-    }
-  }
-  
-  return 'none'
-}
+// --- Conversion ---
 
-// Convert all unconverted markdown in text nodes to formatted HTML
 function convertAllMarkdownInNotepad(notepad, saveCallback) {
   const selection = window.getSelection()
   let cursorNode = null
   let cursorOffset = 0
-  
+
   if (selection.rangeCount) {
     const range = selection.getRangeAt(0)
     cursorNode = range.startContainer
     cursorOffset = range.startOffset
   }
-  
+
   const walker = document.createTreeWalker(notepad, NodeFilter.SHOW_TEXT, null, false)
   const nodesToProcess = []
-  
+
   while (walker.nextNode()) {
     const textNode = walker.currentNode
-    const text = textNode.textContent
-    
-    if (hasMarkdownPattern(text)) {
-      nodesToProcess.push({ node: textNode, text: text })
+    if (markdownPatterns.some(p => p.detect.test(textNode.textContent))) {
+      nodesToProcess.push({ node: textNode, text: textNode.textContent })
     }
   }
-  
+
   if (nodesToProcess.length === 0) return false
-  
+
   let cursorPosition = 'none'
   let cursorInConvertedNode = false
-  
+
   for (const { node, text } of nodesToProcess) {
     if (cursorNode === node) {
       cursorInConvertedNode = true
-      cursorPosition = determineCursorPosition(text, cursorOffset)
+      cursorPosition = getMarkdownPositionInText(text, cursorOffset).position
       break
     }
   }
-  
+
   let converted = false
   let lastConvertedElement = null
-  
+
   for (const { node } of nodesToProcess) {
     const result = convertTextNodeMarkdown(node)
     if (result.converted) {
@@ -482,7 +419,7 @@ function convertAllMarkdownInNotepad(notepad, saveCallback) {
       lastConvertedElement = result.element
     }
   }
-  
+
   if (converted) {
     if (!cursorInConvertedNode && cursorNode && cursorNode.parentNode) {
       try {
@@ -491,9 +428,7 @@ function convertAllMarkdownInNotepad(notepad, saveCallback) {
         range.collapse(true)
         selection.removeAllRanges()
         selection.addRange(range)
-      } catch (e) {
-        // Node might have been removed
-      }
+      } catch (e) {}
     } else if (cursorPosition === 'after' && lastConvertedElement) {
       try {
         const range = document.createRange()
@@ -501,203 +436,77 @@ function convertAllMarkdownInNotepad(notepad, saveCallback) {
         range.collapse(true)
         selection.removeAllRanges()
         selection.addRange(range)
-      } catch (e) {
-        // Ignore errors
-      }
+      } catch (e) {}
     }
-    
     saveCallback()
   }
-  
+
   return converted
 }
 
-// Determine cursor position relative to markdown in text
-function determineCursorPosition(text, cursorOffset) {
-  // PRIORITY 1: Check for boldItalic (***) FIRST
-  const boldItalicMatch = text.match(/\*\*\*[^*]+\*\*\*/)
-  if (boldItalicMatch) {
-    const start = boldItalicMatch.index
-    const end = boldItalicMatch.index + boldItalicMatch[0].length
-    if (cursorOffset <= start) return 'before'
-    if (cursorOffset >= end) return 'after'
-    return 'inside'
-  }
-  
-  // PRIORITY 2: Check for image (![]) before link
-  const imageMatch = text.match(/!\[[^\]]*\]\([^)]+\)/)
-  if (imageMatch) {
-    const start = imageMatch.index
-    const end = imageMatch.index + imageMatch[0].length
-    if (cursorOffset <= start) return 'before'
-    if (cursorOffset >= end) return 'after'
-    return 'inside'
-  }
-  
-  // Check other patterns
-  for (const pattern of markdownPatterns) {
-    // Skip patterns we already checked explicitly
-    if (pattern.name === 'boldItalic' || pattern.name === 'image') {
-      continue
-    }
-    
-    const match = text.match(pattern.match)
-    if (match) {
-      const start = match.index
-      const end = match.index + match[0].length
-      
-      // Skip link matches that are actually images (preceded by !)
-      if (pattern.name === 'link') {
-        const charBefore = start > 0 ? text[start - 1] : ''
-        if (charBefore === '!') {
-          continue
-        }
-      }
-      
-      // Skip bold/italic matches that are actually boldItalic
-      if (pattern.name === 'bold' || pattern.name === 'italic') {
-        const charBefore = start > 0 ? text[start - 1] : ''
-        const charAfter = end < text.length ? text[end] : ''
-        if (charBefore === '*' || charAfter === '*') {
-          continue
-        }
-      }
-      
-      if (cursorOffset <= start) return 'before'
-      if (cursorOffset >= end) return 'after'
-      return 'inside'
-    }
-  }
-  return 'none'
-}
-
-// Convert markdown in a text node
+/**
+ * Converts markdown in a text node to a formatted HTML element.
+ * Pattern array order handles priority (boldItalic > bold, image > link).
+ */
 function convertTextNodeMarkdown(textNode) {
   if (!textNode.parentNode) return { converted: false, element: null }
-  
+
   const text = textNode.textContent
-  
-  // Helper to convert and replace
-  function doConvert(pattern, match) {
+  const parent = textNode.parentNode
+
+  for (const pattern of markdownPatterns) {
+    const match = text.match(pattern.match)
+    if (!match) continue
+
+    const element = pattern.convert(match)
+
     // Block-level patterns replace the entire text node
     if (blockPatterns.includes(pattern.name)) {
-      const element = pattern.convert(match)
-      textNode.parentNode.replaceChild(element, textNode)
+      parent.replaceChild(element, textNode)
       return { converted: true, element }
     }
-    
-    // Inline patterns preserve surrounding text
+
+    // Inline patterns: splice in before + element + after
     const before = text.substring(0, match.index)
     const after = text.substring(match.index + match[0].length)
-    
     const fragment = document.createDocumentFragment()
     if (before) fragment.appendChild(document.createTextNode(before))
-    
-    const element = pattern.convert(match)
     fragment.appendChild(element)
-    
     if (after) fragment.appendChild(document.createTextNode(after))
-    
-    textNode.parentNode.replaceChild(fragment, textNode)
+    parent.replaceChild(fragment, textNode)
     return { converted: true, element }
   }
-  
-  // PRIORITY 1: Check for boldItalic (***) FIRST - use simple regex without lookbehind
-  const boldItalicPattern = markdownPatterns.find(p => p.name === 'boldItalic')
-  const boldItalicMatch = text.match(/\*\*\*([^*]+)\*\*\*/)
-  if (boldItalicMatch && boldItalicPattern) {
-    return doConvert(boldItalicPattern, boldItalicMatch)
-  }
-  
-  // PRIORITY 2: Check for image (![]) before link ([])
-  const imagePattern = markdownPatterns.find(p => p.name === 'image')
-  const imageMatch = text.match(/!\[([^\]]*)\]\(([^)]+)\)/)
-  if (imageMatch && imagePattern) {
-    return doConvert(imagePattern, imageMatch)
-  }
-  
-  // Now check other patterns in order
-  for (const pattern of markdownPatterns) {
-    // Skip patterns we already checked explicitly
-    if (pattern.name === 'boldItalic' || pattern.name === 'image') {
-      continue
-    }
-    
-    const match = text.match(pattern.match)
-    if (match) {
-      // For link, ensure we're not matching an image pattern
-      if (pattern.name === 'link') {
-        const idx = match.index
-        const charBefore = idx > 0 ? text[idx - 1] : ''
-        if (charBefore === '!') {
-          continue
-        }
-      }
-      
-      // For bold, ensure we're not matching inside a boldItalic pattern
-      if (pattern.name === 'bold') {
-        const idx = match.index
-        const endIdx = idx + match[0].length
-        const charBefore = idx > 0 ? text[idx - 1] : ''
-        const charAfter = endIdx < text.length ? text[endIdx] : ''
-        if (charBefore === '*' || charAfter === '*') {
-          continue
-        }
-      }
-      
-      // For italic, ensure we're not matching inside bold or boldItalic pattern
-      if (pattern.name === 'italic') {
-        const idx = match.index
-        const endIdx = idx + match[0].length
-        const charBefore = idx > 0 ? text[idx - 1] : ''
-        const charAfter = endIdx < text.length ? text[endIdx] : ''
-        if (charBefore === '*' || charAfter === '*') {
-          continue
-        }
-      }
-      
-      return doConvert(pattern, match)
-    }
-  }
-  
+
   return { converted: false, element: null }
 }
 
-// Initialize markdown handling for a notepad element
+// --- Init ---
+
 function initMarkdown(notepad, saveCallback) {
   let caretPauseTimer = null
-  
-  // Listen for cursor movement
+  let lastEnterTime = 0
+
   document.addEventListener("selectionchange", () => {
     if (notepad !== document.activeElement) return
-    
-    if (caretPauseTimer) {
-      clearTimeout(caretPauseTimer)
-    }
-    
+
+    if (caretPauseTimer) clearTimeout(caretPauseTimer)
+
     caretPauseTimer = setTimeout(() => {
-      if (Date.now() - justConvertedTimestamp < 300) {
-        return
-      }
-      
-      const markdownPosition = getCursorMarkdownPosition(notepad)
-      
-      if (markdownPosition === 'inside' || markdownPosition === 'before') {
+      if (Date.now() - justConvertedTimestamp < 300) return
+
+      const { position, type } = getCursorMarkdownPositionAndType(notepad)
+
+      if (position === 'inside' || position === 'before' || position === 'after') {
         isInEditMode = true
-      } else if (markdownPosition === 'after') {
-        // Convert when cursor moves past markdown (both edit mode and fresh typing)
-        isInEditMode = false
-        justConvertedTimestamp = Date.now()
-        convertAllMarkdownInNotepad(notepad, saveCallback)
-        return
+        currentEditingType = type
       } else {
         if (isInEditMode) {
           isInEditMode = false
+          currentEditingType = null
           justConvertedTimestamp = Date.now()
           convertAllMarkdownInNotepad(notepad, saveCallback)
           return
         }
-        
         const formattedElement = getFormattedElementAtCursor(notepad)
         if (formattedElement) {
           enterEditMode(formattedElement, notepad, saveCallback)
@@ -705,19 +514,99 @@ function initMarkdown(notepad, saveCallback) {
       }
     }, 150)
   })
-  
-  // Handle Enter key
+
   notepad.addEventListener("keydown", (e) => {
+    // Enter key — convert headings/blockquotes on single Enter, lists on double Enter
     if (e.key === "Enter") {
-      isInEditMode = false
-      convertAllMarkdownInNotepad(notepad, saveCallback)
+      if (!isInEditMode || !currentEditingType) return
+
+      if (enterConvertTypes.includes(currentEditingType)) {
+        isInEditMode = false
+        currentEditingType = null
+        convertAllMarkdownInNotepad(notepad, saveCallback)
+        return
+      }
+
+      if (doubleEnterConvertTypes.includes(currentEditingType)) {
+        const now = Date.now()
+        if (now - lastEnterTime < 500) {
+          isInEditMode = false
+          currentEditingType = null
+          convertAllMarkdownInNotepad(notepad, saveCallback)
+          lastEnterTime = 0
+          return
+        }
+        lastEnterTime = now
+        return
+      }
+      return
+    }
+
+    // Space — convert inline markdown when cursor is after closing syntax
+    if (e.key === " ") {
+      const selection = window.getSelection()
+      if (!selection.rangeCount) return
+
+      const range = selection.getRangeAt(0)
+      if (!range.collapsed) return
+
+      const node = range.startContainer
+      const offset = range.startOffset
+
+      // Convert raw markdown on space after closing syntax
+      if (node.nodeType === Node.TEXT_NODE && isInEditMode) {
+        const { position, type } = getCursorMarkdownPositionAndType(notepad)
+        if (position === 'after' && spaceConvertTypes.includes(type)) {
+          e.preventDefault()
+          isInEditMode = false
+          currentEditingType = null
+          justConvertedTimestamp = Date.now()
+          convertAllMarkdownInNotepad(notepad, saveCallback)
+
+          const newSelection = window.getSelection()
+          if (newSelection.rangeCount) {
+            const newRange = newSelection.getRangeAt(0)
+            const spaceNode = document.createTextNode(" ")
+            newRange.insertNode(spaceNode)
+            newRange.setStartAfter(spaceNode)
+            newRange.collapse(true)
+            newSelection.removeAllRanges()
+            newSelection.addRange(newRange)
+            saveCallback()
+          }
+          return
+        }
+      }
+
+      // Escape from already-converted formatted element with space
+      const formattedEl = isAtEndOfFormattedElement(node, offset, notepad)
+      if (formattedEl) {
+        e.preventDefault()
+        escapeFormattedElement(formattedEl, selection, true)
+        saveCallback()
+      }
+    }
+
+    // ArrowRight — escape from already-converted formatted element
+    if (e.key === "ArrowRight") {
+      const selection = window.getSelection()
+      if (!selection.rangeCount) return
+
+      const range = selection.getRangeAt(0)
+      if (!range.collapsed) return
+
+      const formattedEl = isAtEndOfFormattedElement(range.startContainer, range.startOffset, notepad)
+      if (formattedEl) {
+        e.preventDefault()
+        escapeFormattedElement(formattedEl, selection, false)
+      }
     }
   })
-  
-  // Handle blur
+
   notepad.addEventListener("blur", () => {
     if (isInEditMode) {
       isInEditMode = false
+      currentEditingType = null
       convertAllMarkdownInNotepad(notepad, saveCallback)
     }
   })
