@@ -3,6 +3,7 @@
   <head>
     <title>New Tab</title>
     <link href="./override.css" rel="stylesheet" />
+    <link href="./markdown.css" rel="stylesheet" />
     <link
       href="https://fonts.googleapis.com/css?family=IBM+Plex+Mono:400,700&display=swap&subset=cyrillic,cyrillic-ext,latin-ext,vietnamese"
       rel="stylesheet"
@@ -10,11 +11,13 @@
   </head>
   <body>
     <p class="greeting"></p>
-    <textarea
-      placeholder="Write something."
+    <div
+      contenteditable="true"
       spellcheck="true"
       class="notepad"
-    ></textarea>
+      data-placeholder="Write something. You can use markdown"
+    ></div>
+    <script src="./markdown.js"></script>
     <script src="./override.js"></script>
   </body>
 </html>

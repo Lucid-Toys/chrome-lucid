@@ -1,0 +1,5 @@
+# Ignore all dotfiles and dotfolders
+.*
+
+# Except this file
+!.gitignore

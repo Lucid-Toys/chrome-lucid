@@ -4,22 +4,44 @@
 // To focus, clarity, rest, and joy
 // Which, I hope, you find in this toy
 
+// Check if we're running in a Chrome extension context
+const isExtension = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync
+
 // Define global funcs
 function updateStore(storeKey, data) {
-  let obj = {}
-  obj[storeKey] = JSON.stringify(data)
-  chrome.storage.sync.set(obj)
+  if (isExtension) {
+    let obj = {}
+    obj[storeKey] = JSON.stringify(data)
+    chrome.storage.sync.set(obj)
+  } else {
+    // Fallback to localStorage for local development
+    localStorage.setItem(storeKey, JSON.stringify(data))
+  }
 }
 
 function readStore(storeKey, cb) {
-  chrome.storage.sync.get(storeKey, (result) => {
+  if (isExtension) {
+    chrome.storage.sync.get(storeKey, (result) => {
+      let d = null
+
+      if (result[storeKey]) d = JSON.parse(result[storeKey])
+
+      // Make sure we got an object back, run callback
+      if (typeof d === "object") cb(d)
+    })
+  } else {
+    // Fallback to localStorage for local development
     let d = null
-
-    if (result[storeKey]) d = JSON.parse(result[storeKey])
-
-    // Make sure we got an object back, run callback
+    const stored = localStorage.getItem(storeKey)
+    if (stored) {
+      try {
+        d = JSON.parse(stored)
+      } catch (e) {
+        d = null
+      }
+    }
     if (typeof d === "object") cb(d)
-  })
+  }
 }
 
 // Set up constants
@@ -99,8 +121,19 @@ readStore(key, (d) => {
 
 function listenerUpdate() {
   readStore(key, (d) => {
-    document.querySelector(".notepad").innerHTML = d.notepadContent
+    const notepad = document.querySelector(".notepad")
+    if (notepad !== document.activeElement) {
+      notepad.innerHTML = d.notepadContent || ''
+    }
   })
+}
+
+// Save notepad content to storage
+function saveNotepadContent(notepad, data) {
+  let obj = Object.assign(data, {
+    notepadContent: notepad.innerHTML,
+  })
+  updateStore(key, obj)
 }
 
 function start(data) {
@@ -111,9 +144,6 @@ function start(data) {
     month: "long",
     day: "numeric",
   })
-  // let timeString = `${weekdays[now.getDay()]}, ${
-  //   months[now.getMonth()]
-  // } ${now.getDate()}`
   let broadTime =
     now.getHours() < 12
       ? "morning"
@@ -126,20 +156,19 @@ function start(data) {
 
   // Set up the notepad
   let notepad = document.querySelector(".notepad")
-  notepad.innerHTML = data["notepadContent"]
+  notepad.innerHTML = data["notepadContent"] || ''
 
+  // Handle input for saving content
   notepad.addEventListener("input", (e) => {
     if (notepad !== document.activeElement || !windowIsActive) return
-
-    let obj = Object.assign(data, {
-      notepadContent: notepad.value,
-    })
-
-    updateStore(key, obj)
+    saveNotepadContent(notepad, data)
   })
 
+  // Initialize markdown support
+  initMarkdown(notepad, () => saveNotepadContent(notepad, data))
+
   // Allow updating content between tabs
-  let windowIsActive
+  let windowIsActive = true
 
   let storeListener = setInterval(listenerUpdate, 1000)
 

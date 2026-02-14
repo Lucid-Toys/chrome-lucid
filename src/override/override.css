@@ -88,4 +88,7 @@ body::after {
   outline: none;
   padding-top: 1.5rem;
   resize: none;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
 }
