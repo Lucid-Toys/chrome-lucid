@@ -216,6 +216,7 @@ const blockPatterns = ['heading', 'blockquote', 'unorderedList', 'orderedList']
 
 function getMarkdownFromElement(element) {
   if (!element) return null
+  if (element.tagName === 'TABLE') return getTableMarkdown(element).markdown
   for (const pattern of markdownPatterns) {
     if (pattern.isElement(element)) return pattern.toMarkdown(element)
   }
@@ -226,8 +227,82 @@ function revertToMarkdown(element) {
   const markdown = getMarkdownFromElement(element)
   if (!markdown) return false
   const textNode = document.createTextNode(markdown)
-  element.parentNode.replaceChild(textNode, element)
+  if (element.tagName === 'TABLE') {
+    const source = document.createElement('div')
+    source.dataset.markdownTable = 'true'
+    source.appendChild(textNode)
+    element.replaceWith(source)
+  } else {
+    element.parentNode.replaceChild(textNode, element)
+  }
   return textNode
+}
+
+function getTableMarkdown(table, cursorRange) {
+  let markdown = ''
+  let cursorOffset = 2
+
+  function escapeCell(text) {
+    return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
+  }
+
+  function readCell(cell) {
+    let text = ''
+    let offset = null
+
+    function visit(node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (cursorRange?.startContainer === node) {
+          offset = text.length + escapeCell(node.textContent.slice(0, cursorRange.startOffset)).length
+        }
+        text += escapeCell(node.textContent)
+        return
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return
+      const formatted = getMarkdownFromElement(node)
+      if (formatted) {
+        if (cursorRange && node.contains(cursorRange.startContainer)) {
+          const prefix = document.createRange()
+          prefix.selectNodeContents(node)
+          prefix.setEnd(cursorRange.startContainer, cursorRange.startOffset)
+          offset = text.length + escapeCell(
+            formatted.slice(0, getPatternPrefixLength(formatted)) + prefix.toString()
+          ).length
+        }
+        text += escapeCell(formatted)
+        return
+      }
+      if (node.tagName === 'BR') text += ' '
+      for (let i = 0; i <= node.childNodes.length; i++) {
+        if (cursorRange?.startContainer === node && cursorRange.startOffset === i) offset = text.length
+        if (i < node.childNodes.length) visit(node.childNodes[i])
+      }
+    }
+
+    visit(cell)
+    return { text, offset }
+  }
+
+  Array.from(table.rows).forEach((row, rowIndex) => {
+    if (rowIndex > 0) markdown += '\n'
+    let line = '| '
+    Array.from(row.cells).forEach((cell, index) => {
+      const value = readCell(cell)
+      if (value.offset !== null) cursorOffset = markdown.length + line.length + value.offset
+      line += value.text + ' |' + (index < row.cells.length - 1 ? ' ' : '')
+    })
+    markdown += line
+    if (rowIndex === 0) {
+      const delimiters = Array.from(row.cells, cell => {
+        if (cell.style.textAlign === 'center') return ':---:'
+        if (cell.style.textAlign === 'right') return '---:'
+        return cell.style.textAlign === 'left' ? ':---' : '---'
+      })
+      markdown += '\n| ' + delimiters.join(' | ') + ' |'
+    }
+  })
+
+  return { markdown, cursorOffset }
 }
 
 function isFormattedElement(element) {
@@ -270,6 +345,9 @@ function getFormattedElementAtCursor(notepad) {
   const range = selection.getRangeAt(0)
   let node = range.startContainer
   const offset = range.startOffset
+  const container = node.nodeType === Node.TEXT_NODE ? node.parentElement : node
+  const table = container.closest('table')
+  if (table && notepad.contains(table)) return table
 
   if (node.nodeType === Node.TEXT_NODE) {
     const parent = node.parentElement
@@ -350,11 +428,12 @@ function enterEditMode(element, notepad, saveCallback) {
   if (!element || isInEditMode) return
 
   const selection = window.getSelection()
+  const isTable = element.tagName === 'TABLE'
   let cursorOffset = 0
   if (selection.rangeCount) {
     const range = selection.getRangeAt(0)
     if (element.contains(range.startContainer) || element === range.startContainer) {
-      cursorOffset = range.startOffset
+      cursorOffset = isTable ? getTableMarkdown(element, range).cursorOffset : range.startOffset
     }
   }
 
@@ -362,7 +441,8 @@ function enterEditMode(element, notepad, saveCallback) {
   if (!textNode) return
 
   isInEditMode = true
-  const prefixLength = getPatternPrefixLength(textNode.textContent)
+  if (isTable) currentEditingType = 'table'
+  const prefixLength = isTable ? 0 : getPatternPrefixLength(textNode.textContent)
   const newOffset = Math.max(0, Math.min(prefixLength + cursorOffset, textNode.textContent.length))
 
   const range = document.createRange()
@@ -375,7 +455,156 @@ function enterEditMode(element, notepad, saveCallback) {
 
 // --- Conversion ---
 
+function splitTableRow(text) {
+  const source = text.trim()
+  const cells = []
+  let cell = ''
+  let separators = 0
+  let endsWithSeparator = false
+
+  for (let i = 0; i < source.length; i++) {
+    const character = source[i]
+    endsWithSeparator = false
+    if (character === '\\' && i + 1 < source.length) {
+      cell += character + source[++i]
+    } else if (character === '|') {
+      cells.push(cell.trim())
+      cell = ''
+      separators++
+      endsWithSeparator = true
+    } else {
+      cell += character
+    }
+  }
+
+  if (!separators) return null
+  cells.push(cell.trim())
+  if (source.startsWith('|')) cells.shift()
+  if (endsWithSeparator) cells.pop()
+  return cells.length ? cells : null
+}
+
+function getTableLines(notepad) {
+  const lines = []
+  let line = { text: '', start: null, end: null }
+
+  function finishLine() {
+    lines.push(line)
+    line = { text: '', start: null, end: null }
+  }
+
+  function append(text, start, end) {
+    if (!line.start) line.start = start
+    line.text += text
+    line.end = end
+  }
+
+  function visit(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const parts = node.textContent.split('\n')
+      let offset = 0
+      parts.forEach((part, index) => {
+        append(part, [node, offset], [node, offset + part.length])
+        offset += part.length + 1
+        if (index < parts.length - 1) finishLine()
+      })
+      return
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return
+    if (node.tagName === 'BR') {
+      finishLine()
+      return
+    }
+    if (node.matches('table, pre, blockquote, li, ul, ol, h1, h2, h3, h4, h5, h6')) {
+      if (line.start) finishLine()
+      finishLine()
+      return
+    }
+    if (node.matches('div, p')) {
+      if (line.start) finishLine()
+      const firstIndex = lines.length
+      for (const child of node.childNodes) visit(child)
+      if (line.start || lines.length === firstIndex) finishLine()
+      const firstLine = lines[firstIndex]
+      const lastLine = lines[lines.length - 1]
+      const index = Array.prototype.indexOf.call(node.parentNode.childNodes, node)
+      if (firstLine.start) firstLine.start = [node.parentNode, index]
+      if (lastLine.end) lastLine.end = [node.parentNode, index + 1]
+      return
+    }
+    if (isFormattedElement(node)) {
+      const index = Array.prototype.indexOf.call(node.parentNode.childNodes, node)
+      append(getMarkdownFromElement(node), [node.parentNode, index], [node.parentNode, index + 1])
+      return
+    }
+    for (const child of node.childNodes) visit(child)
+  }
+
+  for (const child of notepad.childNodes) visit(child)
+  if (line.start) finishLine()
+  return lines
+}
+
+function convertTablesInNotepad(notepad) {
+  const lines = getTableLines(notepad)
+  const tables = []
+
+  for (let i = 0; i < lines.length - 1; i++) {
+    const headers = splitTableRow(lines[i].text)
+    const delimiters = splitTableRow(lines[i + 1].text)
+    if (!headers || !delimiters || headers.length !== delimiters.length ||
+        !delimiters.every(cell => /^:?-{3,}:?$/.test(cell))) continue
+
+    const table = document.createElement('table')
+    const header = table.createTHead().insertRow()
+    const body = table.createTBody()
+    const alignments = delimiters.map(cell =>
+      cell.startsWith(':') ? (cell.endsWith(':') ? 'center' : 'left') :
+        (cell.endsWith(':') ? 'right' : '')
+    )
+
+    function appendCells(row, cells, tagName) {
+      headers.forEach((_, index) => {
+        const cell = document.createElement(tagName)
+        cell.textContent = (cells[index] || '').replace(/\\([\\|])/g, '$1')
+        if (tagName === 'th') cell.scope = 'col'
+        if (alignments[index]) cell.style.textAlign = alignments[index]
+        row.appendChild(cell)
+      })
+    }
+
+    appendCells(header, headers, 'th')
+    let end = i + 1
+    while (end + 1 < lines.length) {
+      const cells = splitTableRow(lines[end + 1].text)
+      if (!cells) break
+      appendCells(body.insertRow(), cells, 'td')
+      end++
+    }
+
+    const range = document.createRange()
+    range.setStart(...lines[i].start)
+    range.setEnd(...lines[end].end)
+    tables.push({ range, table })
+    i = end
+  }
+
+  for (const { range, table } of tables.reverse()) {
+    range.deleteContents()
+    range.insertNode(table)
+    if (!table.nextSibling ||
+        (table.nextSibling.nodeType === Node.TEXT_NODE &&
+         !table.nextSibling.textContent && !table.nextSibling.nextSibling)) {
+      const paragraph = document.createElement('div')
+      paragraph.appendChild(document.createElement('br'))
+      table.after(paragraph)
+    }
+  }
+  return tables.length > 0
+}
+
 function convertAllMarkdownInNotepad(notepad, saveCallback) {
+  const tablesConverted = convertTablesInNotepad(notepad)
   const selection = window.getSelection()
   let cursorNode = null
   let cursorOffset = 0
@@ -396,7 +625,10 @@ function convertAllMarkdownInNotepad(notepad, saveCallback) {
     }
   }
 
-  if (nodesToProcess.length === 0) return false
+  if (nodesToProcess.length === 0) {
+    if (tablesConverted) saveCallback()
+    return tablesConverted
+  }
 
   let cursorPosition = 'none'
   let cursorInConvertedNode = false
@@ -409,7 +641,7 @@ function convertAllMarkdownInNotepad(notepad, saveCallback) {
     }
   }
 
-  let converted = false
+  let converted = tablesConverted
   let lastConvertedElement = null
 
   for (const { node } of nodesToProcess) {
@@ -455,6 +687,7 @@ function convertTextNodeMarkdown(textNode) {
   const parent = textNode.parentNode
 
   for (const pattern of markdownPatterns) {
+    if (blockPatterns.includes(pattern.name) && textNode.parentElement.closest('th, td')) continue
     const match = text.match(pattern.match)
     if (!match) continue
 
@@ -485,6 +718,7 @@ function convertTextNodeMarkdown(textNode) {
 function initMarkdown(notepad, saveCallback) {
   let caretPauseTimer = null
   let lastEnterTime = 0
+  let lastTableEnterTime = 0
 
   document.addEventListener("selectionchange", () => {
     if (notepad !== document.activeElement) return
@@ -492,6 +726,34 @@ function initMarkdown(notepad, saveCallback) {
     if (caretPauseTimer) clearTimeout(caretPauseTimer)
 
     caretPauseTimer = setTimeout(() => {
+      if (notepad !== document.activeElement) return
+      const selection = window.getSelection()
+      if (!selection.rangeCount) return
+      const cursor = selection.getRangeAt(0).startContainer
+      const container = cursor.nodeType === Node.TEXT_NODE ? cursor.parentElement : cursor
+      const source = container.closest('[data-markdown-table]')
+      if (source && notepad.contains(source)) {
+        isInEditMode = true
+        currentEditingType = 'table'
+        return
+      }
+      const sources = notepad.querySelectorAll('[data-markdown-table]')
+      if (sources.length) {
+        for (const element of sources) element.removeAttribute('data-markdown-table')
+        isInEditMode = false
+        currentEditingType = null
+        justConvertedTimestamp = Date.now()
+        convertAllMarkdownInNotepad(notepad, () => {})
+        saveCallback()
+      }
+      const table = getFormattedElementAtCursor(notepad)
+      if (table?.tagName === 'TABLE') {
+        if (!selection.isCollapsed) return
+        isInEditMode = false
+        currentEditingType = null
+        enterEditMode(table, notepad, saveCallback)
+        return
+      }
       if (Date.now() - justConvertedTimestamp < 300) return
 
       const { position, type } = getCursorMarkdownPositionAndType(notepad)
@@ -516,8 +778,19 @@ function initMarkdown(notepad, saveCallback) {
   })
 
   notepad.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") lastTableEnterTime = 0
+
     // Enter key — convert headings/blockquotes on single Enter, lists on double Enter
     if (e.key === "Enter") {
+      const now = Date.now()
+      if (now - lastTableEnterTime < 500 && convertTablesInNotepad(notepad)) {
+        isInEditMode = false
+        currentEditingType = null
+        justConvertedTimestamp = now
+        convertAllMarkdownInNotepad(notepad, () => {})
+        saveCallback()
+      }
+      lastTableEnterTime = now
       if (!isInEditMode || !currentEditingType) return
 
       if (enterConvertTypes.includes(currentEditingType)) {
@@ -541,6 +814,8 @@ function initMarkdown(notepad, saveCallback) {
       }
       return
     }
+
+    if (currentEditingType === 'table') return
 
     // Space — convert inline markdown when cursor is after closing syntax
     if (e.key === " ") {
@@ -604,10 +879,11 @@ function initMarkdown(notepad, saveCallback) {
   })
 
   notepad.addEventListener("blur", () => {
-    if (isInEditMode) {
-      isInEditMode = false
-      currentEditingType = null
-      convertAllMarkdownInNotepad(notepad, saveCallback)
-    }
+    const tablesConverted = !isInEditMode && convertTablesInNotepad(notepad)
+    if (!isInEditMode && !tablesConverted) return
+    isInEditMode = false
+    currentEditingType = null
+    const converted = convertAllMarkdownInNotepad(notepad, () => {})
+    if (converted || tablesConverted) saveCallback()
   })
 }
