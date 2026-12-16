@@ -1,0 +1,173 @@
+/* Markdown Styles for Lucid Notepad */
+
+/* Placeholder for contenteditable */
+.notepad:empty::before {
+  content: attr(data-placeholder);
+  color: var(--med);
+  pointer-events: none;
+}
+
+/* Markdown Headings */
+.notepad h1,
+.notepad h2,
+.notepad h3,
+.notepad h4,
+.notepad h5,
+.notepad h6 {
+  font-family: var(--fontStack);
+  font-weight: 700;
+  margin: 0;
+  line-height: 1.75;
+}
+
+.notepad h1 {
+  font-size: 2em;
+}
+
+.notepad h2 {
+  font-size: 1.5em;
+}
+
+.notepad h3 {
+  font-size: 1.25em;
+}
+
+.notepad h4 {
+  font-size: 1.1em;
+}
+
+.notepad h5 {
+  font-size: 1em;
+}
+
+.notepad h6 {
+  font-size: 0.9em;
+  color: var(--med);
+}
+
+/* Markdown Links */
+.notepad a {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-decoration-color: var(--med);
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+}
+
+.notepad a:hover {
+  text-decoration-color: var(--foreground);
+}
+
+/* Bold */
+.notepad strong,
+.notepad b {
+  font-weight: 700;
+}
+
+/* Italic */
+.notepad em,
+.notepad i {
+  font-style: italic;
+}
+
+/* Strikethrough */
+.notepad s,
+.notepad del,
+.notepad strike {
+  text-decoration: line-through;
+  text-decoration-color: var(--med);
+}
+
+/* Inline Code */
+.notepad code {
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", "Segoe UI Mono", Consolas, monospace;
+  font-size: 0.9em;
+  background-color: var(--med);
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+}
+
+/* Blockquotes */
+.notepad blockquote {
+  margin: 0;
+  padding-left: 1em;
+  border-left: 3px solid var(--med);
+  color: var(--med);
+  font-style: italic;
+}
+
+/* List Items */
+.notepad li {
+  margin: 0;
+  padding-left: 0.5em;
+  display: list-item;
+}
+
+/* Ordered list items - use the stored number */
+.notepad li[data-ordered="true"] {
+  list-style-type: none;
+}
+
+.notepad li[data-ordered="true"]::before {
+  content: attr(data-number) ". ";
+}
+
+/* Unordered list items */
+.notepad li:not([data-ordered]) {
+  list-style-type: disc;
+  list-style-position: inside;
+}
+
+/* Nested list indentation levels */
+.notepad li[data-indent="1"] {
+  margin-left: 1.5em;
+}
+
+.notepad li[data-indent="2"] {
+  margin-left: 3em;
+}
+
+.notepad li[data-indent="3"] {
+  margin-left: 4.5em;
+}
+
+.notepad li[data-indent="4"] {
+  margin-left: 6em;
+}
+
+.notepad li[data-indent="5"] {
+  margin-left: 7.5em;
+}
+
+/* Images */
+.notepad img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  margin: 0.25em 0;
+  vertical-align: middle;
+}
+
+/* Tables */
+.notepad table {
+  border-collapse: collapse;
+  font-size: inherit;
+  width: 100%;
+  margin: 0.5em 0;
+  white-space: normal;
+  table-layout: fixed;
+}
+
+.notepad th,
+.notepad td {
+  border: 1px solid var(--med);
+  font-size: inherit;
+  padding: 0.35em 0.65em;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.notepad th {
+  font-weight: 700;
+}
